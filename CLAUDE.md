@@ -1,9 +1,10 @@
 # claude-usage-bar
 
-macOS menu bar app (single Swift file, `Sources/main.swift`) that polls Claude Code usage every 5 s and shows the 5-hour and 7-day usage with time to reset as two small text lines.
+macOS menu bar app (single Swift file, `Sources/main.swift`) that polls Claude Code usage every 5 s and shows the 5-hour and 7-day usage with time to reset.
 
 - **Public** git repo (jiho264/claude-usage-bar): no private data; commits use the GitHub noreply identity set in the repo's local git config. Push after every commit.
+- Display: two columns separated by a plain gap (no separator). Big line `5h:NN%  7d:NN%`, small line the time left (`1h 15m`, `4d 11h`), right-aligned within each column. Color by usage: <80 green, <90 yellow, else red. Text sizes follow ChargerWatt: percentage = its watt text size, time = its `BATTERY` label size.
 - Live copy: `~/Applications/ClaudeUsageBar.app`, started by LaunchAgent `io.github.claude-usage-bar` (`~/Library/LaunchAgents`).
-- Change + test: edit `Sources/main.swift`, run `./install.sh` (rebuilds and restarts), then check `ClaudeUsageBar --once` prints a usage and look at the menu bar.
-- Token comes from Keychain item `Claude Code-credentials`; never log or write it.
-- Data: primary source is `~/.cache/claude-usage-bar/rate_limits.json`, written by the user's status line script (`~/.claude/statusline-command.sh`, outside this repo); fallback is the OAuth usage API (rate limited, 429 backoff).
+- Change + test: edit `Sources/main.swift`, run `./install.sh` (rebuilds and restarts), check `ClaudeUsageBar --once` prints a usage and look at the menu bar. Flow: branch, PR, squash merge, delete merged branches so only `main` is left.
+- Token comes from Keychain item `Claude Code-credentials`; never log or write it. The only network call is the usage API fallback.
+- Data: primary source is `~/.cache/claude-usage-bar/rate_limits.json`, written by the status line script (`~/.claude/statusline-command.sh`, from `custom-claude-status-bar-setup`); fallback is the OAuth usage API (429 backoff). So it updates live only while a Claude Code session runs with that status line.

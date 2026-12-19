@@ -3,7 +3,7 @@ import Cocoa
 // Claude usage menu bar widget.
 // Polls the usage of the account logged in to Claude Code (Keychain token) every 5 seconds and shows
 // it in the menu bar as
-//   two small lines: "5h: 18% (↺1h15m)" and "7d: 11% (↺4d11h)"
+//   two columns: "5h:18%" over "(1h15m)", and "7d:11%" over "(4d11h)"
 
 let pollInterval: TimeInterval = 5
 
@@ -218,7 +218,7 @@ final class App: NSObject, NSApplicationDelegate {
         pct < 80 ? .systemGreen : pct < 90 ? .systemYellow : .systemRed
     }
 
-    /// One column: top "5h: 21%" (big, percentage colored), bottom "(↺1h08m)" (small)
+    /// One column: top "5h: 21%" (big, percentage colored), bottom "(1h08m)" (small)
     static func column(_ name: String, _ pct: Double?, _ reset: Date?, stale: Bool) -> (NSAttributedString, NSAttributedString) {
         let alpha: CGFloat = stale ? 0.5 : 1
         let label = NSColor.labelColor.withAlphaComponent(alpha)
@@ -229,12 +229,11 @@ final class App: NSObject, NSApplicationDelegate {
         } else {
             top.append(NSAttributedString(string: "–%", attributes: [.font: bigFont, .foregroundColor: label]))
         }
-        var t = "(↺–)"
+        var t = "(–)"
         if let r = reset {
             let m = Int(max(r.timeIntervalSinceNow, 0) / 60)
-            let d = m >= 1440 ? "\(m / 1440)d\(m % 1440 / 60)h"
-                  : m >= 60 ? "\(m / 60)h" + String(format: "%02d", m % 60) + "m" : "\(m)m"
-            t = "(↺\(d))"
+            t = m >= 1440 ? String(format: "(%dd%02dh)", m / 1440, m % 1440 / 60)
+                          : String(format: "(%dh%02dm)", m / 60, m % 60)
         }
         let bottom = NSAttributedString(string: t, attributes: [.font: smallFont, .foregroundColor: label])
         return (top, bottom)

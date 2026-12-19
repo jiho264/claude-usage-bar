@@ -169,27 +169,51 @@ final class App: NSObject, NSApplicationDelegate {
         RunLoop.main.add(timer!, forMode: .common)
     }
 
+    var apiUsage: Usage?
+    var nextAPI = Date.distantPast
+    let apiInterval: TimeInterval = 60   // the status line value only moves when a session gets a response, so check the API too
+
+    /// The newer of two readings of one window: a later reset time is a newer window; within the same window usage only grows.
+    static func pick(_ a: (Double?, Date?), _ b: (Double?, Date?)) -> (Double?, Date?) {
+        guard let ap = a.0 else { return b }
+        guard let bp = b.0 else { return a }
+        if let ad = a.1, let bd = b.1, abs(ad.timeIntervalSince(bd)) > 60 { return ad > bd ? a : b }
+        return (max(ap, bp), a.1 ?? b.1)
+    }
+
+    static func merge(_ a: Usage?, _ b: Usage?) -> Usage? {
+        guard let a else { return b }
+        guard let b else { return a }
+        let f = pick((a.fiveHour, a.fiveHourResetsAt), (b.fiveHour, b.fiveHourResetsAt))
+        let w = pick((a.sevenDay, a.sevenDayResetsAt), (b.sevenDay, b.sevenDayResetsAt))
+        return Usage(fiveHour: f.0 ?? a.fiveHour, fiveHourResetsAt: f.1, sevenDay: w.0, sevenDayResetsAt: w.1)
+    }
+
     @objc func refresh() {
-        // Preferred source: the file written by the Claude Code status line (no network, no rate limit).
-        if let u = Self.readStatusline() {
-            usage = u; errorText = nil; Self.saveCache(u); redraw(); return
-        }
-        // Fallback (no Claude Code session running): ask the API.
-        guard !inFlight, Date() >= pausedUntil else { redraw(); return }
+        // Status line file (no network) shows immediately; the API reading, at most once a minute, corrects it.
+        let fileU = Self.readStatusline()
+        if fileU != nil { errorText = nil }
+        if let u = Self.merge(fileU, apiUsage) { usage = u; Self.saveCache(u) }
+        redraw()
+        guard !inFlight, Date() >= pausedUntil, Date() >= nextAPI else { return }
         inFlight = true
         Task { @MainActor in
             defer { inFlight = false; redraw() }
             do {
-                usage = try await fetcher.fetch()
+                apiUsage = try await fetcher.fetch()
+                nextAPI = Date().addingTimeInterval(apiInterval)
                 errorText = nil
-                Self.saveCache(usage!)
+                if let u = Self.merge(Self.readStatusline(), apiUsage) { usage = u; Self.saveCache(u) }
             } catch FetchError.noToken {
-                errorText = "Not logged in to Claude Code (Keychain)"
+                nextAPI = Date().addingTimeInterval(apiInterval)
+                if Self.readStatusline() == nil { errorText = "Not logged in to Claude Code (Keychain)" }
             } catch FetchError.http(let code, let retry) {
-                errorText = "HTTP \(code)"
+                nextAPI = Date().addingTimeInterval(apiInterval)
+                if Self.readStatusline() == nil { errorText = "HTTP \(code)" }
                 if code == 429 { pausedUntil = Date().addingTimeInterval(max(retry ?? 60, 30)) }
             } catch {
-                errorText = "Network error"
+                nextAPI = Date().addingTimeInterval(apiInterval)
+                if Self.readStatusline() == nil { errorText = "Network error" }
             }
         }
     }

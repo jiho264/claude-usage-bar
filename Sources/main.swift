@@ -209,9 +209,9 @@ final class App: NSObject, NSApplicationDelegate {
                      sevenDayResetsAt: date(seven?["resets_at"]))
     }
 
-    static let bigFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .bold)      // percentage
-    static let nameFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold) // "5h:"
-    static let smallFont = NSFont.monospacedSystemFont(ofSize: 8.5, weight: .regular)
+    static let bigFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)  // percentage
+    static let nameFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)  // "5h:"
+    static let smallFont = NSFont.monospacedSystemFont(ofSize: 7, weight: .medium)     // time left
 
     /// green below 80 %, yellow below 90 %, red from 90 %
     static func color(_ pct: Double) -> NSColor {
@@ -251,13 +251,13 @@ final class App: NSObject, NSApplicationDelegate {
         let img = NSImage(size: NSSize(width: total, height: 22), flipped: false) { _ in
             var x: CGFloat = 2
             for (n, c) in cols.enumerated() {
-                c.0.draw(at: NSPoint(x: x, y: 8))
-                c.1.draw(at: NSPoint(x: x, y: 0))
+                c.0.draw(at: NSPoint(x: x, y: 9))
+                c.1.draw(at: NSPoint(x: x, y: 1.2))
                 x += widths[n]
                 if n < cols.count - 1 {
                     x += gap
-                    sepTop.draw(at: NSPoint(x: x, y: 8))
-                    sepBottom.draw(at: NSPoint(x: x, y: 0))
+                    sepTop.draw(at: NSPoint(x: x, y: 9))
+                    sepBottom.draw(at: NSPoint(x: x, y: 1.2))
                     x += sepW + gap
                 }
             }

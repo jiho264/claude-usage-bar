@@ -247,7 +247,7 @@ final class App: NSObject, NSApplicationDelegate {
             var x: CGFloat = 2
             for (n, c) in cols.enumerated() {
                 c.0.draw(at: NSPoint(x: x, y: 10))
-                c.1.draw(at: NSPoint(x: x, y: 0.5))
+                c.1.draw(at: NSPoint(x: x + widths[n] - c.1.size().width, y: 0.5))  // time left: right-aligned in its column
                 x += widths[n] + gap
             }
             return true

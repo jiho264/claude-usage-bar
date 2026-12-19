@@ -109,6 +109,7 @@ final class App: NSObject, NSApplicationDelegate {
         menu.addItem(r)
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
+        if let c = Self.loadCache() { usage = c; errorText = "cached" }  // shown dimmed until the first fetch succeeds
         redraw()
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in self?.refresh() }
@@ -116,6 +117,11 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     @objc func refresh() {
+        // Preferred source: the file written by the Claude Code status line (no network, no rate limit).
+        if let u = Self.readStatusline() {
+            usage = u; errorText = nil; Self.saveCache(u); redraw(); return
+        }
+        // Fallback (no Claude Code session running): ask the API.
         guard !inFlight, Date() >= pausedUntil else { redraw(); return }
         inFlight = true
         Task { @MainActor in
@@ -123,6 +129,7 @@ final class App: NSObject, NSApplicationDelegate {
             do {
                 usage = try await fetcher.fetch()
                 errorText = nil
+                Self.saveCache(usage!)
             } catch FetchError.noToken {
                 errorText = "Not logged in to Claude Code (Keychain)"
             } catch FetchError.http(let code, let retry) {
@@ -136,9 +143,9 @@ final class App: NSObject, NSApplicationDelegate {
 
     func redraw() {
         let stale = errorText != nil
-        let l1 = Self.line("5h", usage?.fiveHour, usage?.fiveHourResetsAt, stale: stale)
-        let l2 = Self.line("7d", usage?.sevenDay, usage?.sevenDayResetsAt, stale: stale)
-        let img = Self.render(l1, l2)
+        let c1 = Self.column("5h", usage?.fiveHour, usage?.fiveHourResetsAt, stale: stale)
+        let c2 = Self.column("7d", usage?.sevenDay, usage?.sevenDayResetsAt, stale: stale)
+        let img = Self.render([c1, c2], stale: stale)
         item.length = img.size.width
         item.button?.image = img
 
@@ -162,35 +169,98 @@ final class App: NSObject, NSApplicationDelegate {
         weekly.isHidden = weekly.title.isEmpty
     }
 
-    static let font = NSFont.monospacedSystemFont(ofSize: 9, weight: .medium)
+    // Last good value, so a restart (or a 429 pause) does not blank the widget.
+    static let cacheURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("claude-usage-bar.json")
+
+    static func saveCache(_ u: Usage) {
+        let d: [String: Any] = ["five": u.fiveHour, "fiveReset": u.fiveHourResetsAt?.timeIntervalSince1970 ?? 0,
+                                "seven": u.sevenDay ?? -1, "sevenReset": u.sevenDayResetsAt?.timeIntervalSince1970 ?? 0]
+        if let data = try? JSONSerialization.data(withJSONObject: d) { try? data.write(to: cacheURL) }
+    }
+
+    static func loadCache() -> Usage? {
+        guard let data = try? Data(contentsOf: cacheURL),
+              let d = try? JSONSerialization.jsonObject(with: data) as? [String: Double],
+              let five = d["five"], let fr = d["fiveReset"], fr > Date().timeIntervalSince1970 else { return nil }
+        let seven = d["seven"] ?? -1, sr = d["sevenReset"] ?? 0
+        return Usage(fiveHour: five, fiveHourResetsAt: Date(timeIntervalSince1970: fr),
+                     sevenDay: seven >= 0 ? seven : nil, sevenDayResetsAt: sr > 0 ? Date(timeIntervalSince1970: sr) : nil)
+    }
+
+    /// ~/.cache/claude-usage-bar/rate_limits.json, written by the status line script on every refresh.
+    /// Ignored when older than 2 minutes (no session open) so the API fallback takes over.
+    static func readStatusline() -> Usage? {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".cache/claude-usage-bar/rate_limits.json")
+        guard let data = try? Data(contentsOf: url),
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ts = (j["ts"] as? NSNumber)?.doubleValue, Date().timeIntervalSince1970 - ts < 120,
+              let five = j["five_hour"] as? [String: Any],
+              let p5 = (five["used_percentage"] as? NSNumber)?.doubleValue else { return nil }
+        func date(_ o: Any?) -> Date? {
+            guard var t = (o as? NSNumber)?.doubleValue, t > 0 else { return nil }
+            if t > 1e12 { t /= 1000 }
+            return Date(timeIntervalSince1970: t)
+        }
+        let seven = j["seven_day"] as? [String: Any]
+        return Usage(fiveHour: p5, fiveHourResetsAt: date(five["resets_at"]),
+                     sevenDay: (seven?["used_percentage"] as? NSNumber)?.doubleValue,
+                     sevenDayResetsAt: date(seven?["resets_at"]))
+    }
+
+    static let bigFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)  // percentage
+    static let nameFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)  // "5h:"
+    static let smallFont = NSFont.monospacedSystemFont(ofSize: 7, weight: .medium)     // time left
 
     /// green below 80 %, yellow below 90 %, red from 90 %
     static func color(_ pct: Double) -> NSColor {
         pct < 80 ? .systemGreen : pct < 90 ? .systemYellow : .systemRed
     }
 
-    /// "5h: 18% (↺1h15m)" with only the percentage colored
-    static func line(_ name: String, _ pct: Double?, _ reset: Date?, stale: Bool) -> NSAttributedString {
+    /// One column: top "5h: 21%" (big, percentage colored), bottom "(↺1h08m)" (small)
+    static func column(_ name: String, _ pct: Double?, _ reset: Date?, stale: Bool) -> (NSAttributedString, NSAttributedString) {
         let alpha: CGFloat = stale ? 0.5 : 1
-        let plain: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor.withAlphaComponent(alpha)]
-        let out = NSMutableAttributedString(string: "\(name): ", attributes: plain)
-        guard let pct else { out.append(NSAttributedString(string: "–%", attributes: plain)); return out }
-        out.append(NSAttributedString(string: "\(Int(pct.rounded()))%",
-                                      attributes: [.font: font, .foregroundColor: color(pct).withAlphaComponent(alpha)]))
+        let label = NSColor.labelColor.withAlphaComponent(alpha)
+        let top = NSMutableAttributedString(string: "\(name):", attributes: [.font: nameFont, .foregroundColor: label])
+        if let pct {
+            top.append(NSAttributedString(string: "\(Int(pct.rounded()))%",
+                attributes: [.font: bigFont, .foregroundColor: color(pct).withAlphaComponent(alpha)]))
+        } else {
+            top.append(NSAttributedString(string: "–%", attributes: [.font: bigFont, .foregroundColor: label]))
+        }
+        var t = "(↺–)"
         if let r = reset {
             let m = Int(max(r.timeIntervalSinceNow, 0) / 60)
-            let t = m >= 1440 ? "\(m / 1440)d\(m % 1440 / 60)h"
-                  : m >= 60 ? "\(m / 60)h\(m % 60)m" : "\(m)m"
-            out.append(NSAttributedString(string: " (↺\(t))", attributes: plain))
+            let d = m >= 1440 ? "\(m / 1440)d\(m % 1440 / 60)h"
+                  : m >= 60 ? "\(m / 60)h" + String(format: "%02d", m % 60) + "m" : "\(m)m"
+            t = "(↺\(d))"
         }
-        return out
+        let bottom = NSAttributedString(string: t, attributes: [.font: smallFont, .foregroundColor: label.withAlphaComponent(alpha * 0.85)])
+        return (top, bottom)
     }
 
-    static func render(_ l1: NSAttributedString, _ l2: NSAttributedString) -> NSImage {
-        let w = ceil(max(l1.size().width, l2.size().width)) + 4
-        let img = NSImage(size: NSSize(width: w, height: 22), flipped: false) { _ in
-            l1.draw(at: NSPoint(x: 2, y: 11))
-            l2.draw(at: NSPoint(x: 2, y: 1))
+    static func render(_ cols: [(NSAttributedString, NSAttributedString)], stale: Bool) -> NSImage {
+        let sepColor = NSColor.labelColor.withAlphaComponent(stale ? 0.25 : 0.45)
+        let sepTop = NSAttributedString(string: "|", attributes: [.font: bigFont, .foregroundColor: sepColor])
+        let sepBottom = NSAttributedString(string: "|", attributes: [.font: smallFont, .foregroundColor: sepColor])
+        let gap: CGFloat = 5
+        let widths = cols.map { ceil(max($0.0.size().width, $0.1.size().width)) }
+        let sepW = ceil(sepTop.size().width)
+        let total = widths.reduce(0, +) + CGFloat(cols.count - 1) * (sepW + gap * 2) + 4
+        let img = NSImage(size: NSSize(width: total, height: 22), flipped: false) { _ in
+            var x: CGFloat = 2
+            for (n, c) in cols.enumerated() {
+                c.0.draw(at: NSPoint(x: x, y: 9))
+                c.1.draw(at: NSPoint(x: x, y: 1.2))
+                x += widths[n]
+                if n < cols.count - 1 {
+                    x += gap
+                    sepTop.draw(at: NSPoint(x: x, y: 9))
+                    sepBottom.draw(at: NSPoint(x: x, y: 1.2))
+                    x += sepW + gap
+                }
+            }
             return true
         }
         img.isTemplate = false

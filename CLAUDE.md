@@ -6,3 +6,4 @@ macOS menu bar app (single Swift file, `Sources/main.swift`) that polls Claude C
 - Live copy: `~/Applications/ClaudeUsageBar.app`, started by LaunchAgent `io.github.claude-usage-bar` (`~/Library/LaunchAgents`).
 - Change + test: edit `Sources/main.swift`, run `./install.sh` (rebuilds and restarts), then check `ClaudeUsageBar --once` prints a usage and look at the menu bar.
 - Token comes from Keychain item `Claude Code-credentials`; never log or write it.
+- Data: primary source is `~/.cache/claude-usage-bar/rate_limits.json`, written by the user's status line script (`~/.claude/statusline-command.sh`, outside this repo); fallback is the OAuth usage API (rate limited, 429 backoff).

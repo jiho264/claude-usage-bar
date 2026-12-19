@@ -38,5 +38,10 @@ cat > "$PLIST" <<EOF
 EOF
 
 launchctl bootout "gui/$UID/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$UID" "$PLIST"
+# bootout is asynchronous: retry bootstrap until the old instance is gone
+for i in 1 2 3 4 5; do
+  sleep 1
+  launchctl bootstrap "gui/$UID" "$PLIST" 2>/dev/null && break
+  [ $i -eq 5 ] && { echo "bootstrap failed" >&2; exit 1; }
+done
 echo "installed: $APP (LaunchAgent $LABEL)"

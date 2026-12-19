@@ -3,7 +3,7 @@ import Cocoa
 // Claude usage menu bar widget.
 // Polls the usage of the account logged in to Claude Code (Keychain token) every 5 seconds and shows
 // it in the menu bar as
-//   two columns: "5h:18%" over "(1h15m)", and "7d:11%" over "(4d11h)"
+//   two columns: "5h:18%" over "(1h 15m)", and "7d:11%" over "(4d 11h)"
 
 let pollInterval: TimeInterval = 5
 
@@ -232,8 +232,8 @@ final class App: NSObject, NSApplicationDelegate {
         var t = "(–)"
         if let r = reset {
             let m = Int(max(r.timeIntervalSinceNow, 0) / 60)
-            t = m >= 1440 ? String(format: "(%dd%02dh)", m / 1440, m % 1440 / 60)
-                          : String(format: "(%dh%02dm)", m / 60, m % 60)
+            t = m >= 1440 ? String(format: "(%dd %02dh)", m / 1440, m % 1440 / 60)
+                          : String(format: "(%dh %02dm)", m / 60, m % 60)
         }
         let bottom = NSAttributedString(string: t, attributes: [.font: smallFont, .foregroundColor: label])
         return (top, bottom)

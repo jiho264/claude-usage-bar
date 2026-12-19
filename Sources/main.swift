@@ -211,7 +211,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     static let bigFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)  // percentage
     static let nameFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)  // "5h:"
-    static let smallFont = NSFont.monospacedSystemFont(ofSize: 7, weight: .medium)     // time left
+    static let smallFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .semibold)   // time left
 
     /// green below 80 %, yellow below 90 %, red from 90 %
     static func color(_ pct: Double) -> NSColor {
@@ -236,7 +236,7 @@ final class App: NSObject, NSApplicationDelegate {
                   : m >= 60 ? "\(m / 60)h" + String(format: "%02d", m % 60) + "m" : "\(m)m"
             t = "(↺\(d))"
         }
-        let bottom = NSAttributedString(string: t, attributes: [.font: smallFont, .foregroundColor: label.withAlphaComponent(alpha * 0.85)])
+        let bottom = NSAttributedString(string: t, attributes: [.font: smallFont, .foregroundColor: label])
         return (top, bottom)
     }
 
@@ -251,13 +251,13 @@ final class App: NSObject, NSApplicationDelegate {
         let img = NSImage(size: NSSize(width: total, height: 22), flipped: false) { _ in
             var x: CGFloat = 2
             for (n, c) in cols.enumerated() {
-                c.0.draw(at: NSPoint(x: x, y: 9))
-                c.1.draw(at: NSPoint(x: x, y: 1.2))
+                c.0.draw(at: NSPoint(x: x, y: 10))
+                c.1.draw(at: NSPoint(x: x, y: 0.5))
                 x += widths[n]
                 if n < cols.count - 1 {
                     x += gap
-                    sepTop.draw(at: NSPoint(x: x, y: 9))
-                    sepBottom.draw(at: NSPoint(x: x, y: 1.2))
+                    sepTop.draw(at: NSPoint(x: x, y: 10))
+                    sepBottom.draw(at: NSPoint(x: x, y: 0.5))
                     x += sepW + gap
                 }
             }

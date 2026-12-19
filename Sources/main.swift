@@ -222,7 +222,7 @@ final class App: NSObject, NSApplicationDelegate {
     static func column(_ name: String, _ pct: Double?, _ reset: Date?, stale: Bool) -> (NSAttributedString, NSAttributedString) {
         let alpha: CGFloat = stale ? 0.5 : 1
         let label = NSColor.labelColor.withAlphaComponent(alpha)
-        let top = NSMutableAttributedString(string: "\(name): ", attributes: [.font: nameFont, .foregroundColor: label])
+        let top = NSMutableAttributedString(string: "\(name):", attributes: [.font: nameFont, .foregroundColor: label])
         if let pct {
             top.append(NSAttributedString(string: "\(Int(pct.rounded()))%",
                 attributes: [.font: bigFont, .foregroundColor: color(pct).withAlphaComponent(alpha)]))

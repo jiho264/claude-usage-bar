@@ -88,6 +88,57 @@ if CommandLine.arguments.contains("--once") {
 
 // MARK: - Menu bar app
 
+/// Menu content: one independent bar per window. The bar fills left to right with the usage; a single
+/// vertical marker moves right as the window's time passes. The marker is green while it is behind the
+/// usage fill (time fraction <= usage fraction) and red once it is ahead of it.
+final class BarsView: NSView {
+    var usage: Usage?
+    var stale = false
+    override var isFlipped: Bool { true }
+
+    init() { super.init(frame: NSRect(x: 0, y: 0, width: 250, height: 82)) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirty: NSRect) {
+        let a: CGFloat = stale ? 0.5 : 1
+        let tf = DateFormatter(); tf.dateFormat = "HH:mm"
+        let wf = DateFormatter(); wf.dateFormat = "E HH:mm"
+        let rows: [(String, Double?, Date?, TimeInterval, DateFormatter)] = [
+            ("5h", usage?.fiveHour, usage?.fiveHourResetsAt, 5 * 3600, tf),
+            ("7d", usage?.sevenDay, usage?.sevenDayResetsAt, 7 * 86400, wf),
+        ]
+        for (i, row) in rows.enumerated() {
+            let (name, pct, reset, total, fmt) = row
+            let y = 8 + CGFloat(i) * 38
+            let left = NSAttributedString(string: "\(name)  " + (pct.map { "\(Int($0.rounded()))%" } ?? "–%"),
+                attributes: [.font: App.bigFont, .foregroundColor: (pct.map { App.color($0) } ?? .labelColor).withAlphaComponent(a)])
+            left.draw(at: NSPoint(x: 14, y: y))
+            let right = NSAttributedString(string: reset.map { "\(App.timeLeft($0)) left · \(fmt.string(from: $0))" } ?? "–",
+                attributes: [.font: App.smallFont, .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(a)])
+            right.draw(at: NSPoint(x: bounds.width - 14 - right.size().width, y: y + 2))
+
+            let bar = NSRect(x: 14, y: y + 19, width: bounds.width - 28, height: 8)
+            NSColor.labelColor.withAlphaComponent(0.15 * a).setFill()
+            NSBezierPath(roundedRect: bar, xRadius: 4, yRadius: 4).fill()
+            let p = min(max((pct ?? 0) / 100, 0), 1)
+            if let pct, p > 0 {
+                var f = bar; f.size.width = max(bar.width * p, 8)
+                App.color(pct).withAlphaComponent(a).setFill()
+                NSBezierPath(roundedRect: f, xRadius: 4, yRadius: 4).fill()
+            }
+            if let reset {
+                let t = min(max(1 - reset.timeIntervalSinceNow / total, 0), 1)
+                let mx = bar.minX + bar.width * t
+                let m = NSRect(x: mx - 1, y: bar.minY - 3, width: 2, height: bar.height + 6)
+                NSColor.windowBackgroundColor.withAlphaComponent(a).setFill()
+                NSBezierPath(roundedRect: m.insetBy(dx: -1, dy: -1), xRadius: 2, yRadius: 2).fill()
+                (t <= p ? NSColor.systemGreen : NSColor.systemRed).withAlphaComponent(a).setFill()
+                NSBezierPath(roundedRect: m, xRadius: 1, yRadius: 1).fill()
+            }
+        }
+    }
+}
+
 final class App: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength: 88)
     let fetcher = Fetcher()
@@ -96,13 +147,15 @@ final class App: NSObject, NSApplicationDelegate {
     var inFlight = false
     var pausedUntil = Date.distantPast
     var timer: Timer?
-    let detail = NSMenuItem(title: "…", action: nil, keyEquivalent: "")
-    let weekly = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    let bars = BarsView()
+    let barsItem = NSMenuItem()
+    let status = NSMenuItem(title: "", action: nil, keyEquivalent: "")  // error / loading line
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let menu = NSMenu()
-        menu.addItem(detail)
-        menu.addItem(weekly)
+        barsItem.view = bars
+        menu.addItem(barsItem)
+        menu.addItem(status)
         menu.addItem(.separator())
         let r = NSMenuItem(title: "Refresh now", action: #selector(refresh), keyEquivalent: "r")
         r.target = self
@@ -149,24 +202,12 @@ final class App: NSObject, NSApplicationDelegate {
         item.length = img.size.width
         item.button?.image = img
 
-        let f = DateFormatter(); f.dateFormat = "HH:mm"
-        weekly.title = ""
-        if let u = usage {
-            var s = "5h: \(Int(u.fiveHour.rounded()))% used"
-            if let r = u.fiveHourResetsAt {
-                let left = max(r.timeIntervalSinceNow, 0)
-                s += " · resets \(f.string(from: r)) (\(Int(left) / 3600)h \(Int(left) % 3600 / 60)m left)"
-            }
-            detail.title = s
-            if let w = u.sevenDay {
-                let wf = DateFormatter(); wf.dateFormat = "E HH:mm"
-                weekly.title = "7d: \(Int(w.rounded()))% used" + (u.sevenDayResetsAt.map { " · resets \(wf.string(from: $0))" } ?? "")
-            }
-        } else {
-            detail.title = errorText ?? "Loading…"
-        }
-        if let e = errorText, usage != nil { weekly.title = "⚠︎ \(e) (showing last value)" }
-        weekly.isHidden = weekly.title.isEmpty
+        bars.usage = usage
+        bars.stale = stale
+        bars.needsDisplay = true
+        if let e = errorText { status.title = usage != nil ? "⚠︎ \(e) (showing last value)" : e }
+        else { status.title = usage == nil ? "Loading…" : "" }
+        status.isHidden = status.title.isEmpty
     }
 
     // Last good value, so a restart (or a 429 pause) does not blank the widget.
@@ -218,6 +259,13 @@ final class App: NSObject, NSApplicationDelegate {
         pct < 80 ? .systemGreen : pct < 90 ? .systemYellow : .systemRed
     }
 
+    /// "1h 15m" or, from 24 h up, "4d 11h"
+    static func timeLeft(_ r: Date) -> String {
+        let m = Int(max(r.timeIntervalSinceNow, 0) / 60)
+        return m >= 1440 ? String(format: "%dd %02dh", m / 1440, m % 1440 / 60)
+                         : String(format: "%dh %02dm", m / 60, m % 60)
+    }
+
     /// One column: top "5h: 21%" (big, percentage colored), bottom "(1h08m)" (small)
     static func column(_ name: String, _ pct: Double?, _ reset: Date?, stale: Bool) -> (NSAttributedString, NSAttributedString) {
         let alpha: CGFloat = stale ? 0.5 : 1
@@ -229,12 +277,7 @@ final class App: NSObject, NSApplicationDelegate {
         } else {
             top.append(NSAttributedString(string: "–%", attributes: [.font: bigFont, .foregroundColor: label]))
         }
-        var t = "–"
-        if let r = reset {
-            let m = Int(max(r.timeIntervalSinceNow, 0) / 60)
-            t = m >= 1440 ? String(format: "%dd %02dh", m / 1440, m % 1440 / 60)
-                          : String(format: "%dh %02dm", m / 60, m % 60)
-        }
+        let t = reset.map { timeLeft($0) } ?? "–"
         let bottom = NSAttributedString(string: t, attributes: [.font: smallFont, .foregroundColor: label])
         return (top, bottom)
     }

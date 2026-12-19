@@ -3,7 +3,7 @@ import Cocoa
 // Claude usage menu bar widget.
 // Polls the usage of the account logged in to Claude Code (Keychain token) every 5 seconds and shows
 // it in the menu bar as
-//   two columns: "5h:18%" over "(1h 15m)", and "7d:11%" over "(4d 11h)"
+//   two columns: "5h:18%" over "1h 15m", and "7d:11%" over "4d 11h"
 
 let pollInterval: TimeInterval = 5
 
@@ -229,36 +229,26 @@ final class App: NSObject, NSApplicationDelegate {
         } else {
             top.append(NSAttributedString(string: "–%", attributes: [.font: bigFont, .foregroundColor: label]))
         }
-        var t = "(–)"
+        var t = "–"
         if let r = reset {
             let m = Int(max(r.timeIntervalSinceNow, 0) / 60)
-            t = m >= 1440 ? String(format: "(%dd %02dh)", m / 1440, m % 1440 / 60)
-                          : String(format: "(%dh %02dm)", m / 60, m % 60)
+            t = m >= 1440 ? String(format: "%dd %02dh", m / 1440, m % 1440 / 60)
+                          : String(format: "%dh %02dm", m / 60, m % 60)
         }
         let bottom = NSAttributedString(string: t, attributes: [.font: smallFont, .foregroundColor: label])
         return (top, bottom)
     }
 
     static func render(_ cols: [(NSAttributedString, NSAttributedString)], stale: Bool) -> NSImage {
-        let sepColor = NSColor.labelColor.withAlphaComponent(stale ? 0.25 : 0.45)
-        let sepTop = NSAttributedString(string: "|", attributes: [.font: bigFont, .foregroundColor: sepColor])
-        let sepBottom = NSAttributedString(string: "|", attributes: [.font: smallFont, .foregroundColor: sepColor])
-        let gap: CGFloat = 5
+        let gap: CGFloat = 8   // plain space between the 5h and 7d columns, no separator
         let widths = cols.map { ceil(max($0.0.size().width, $0.1.size().width)) }
-        let sepW = ceil(sepTop.size().width)
-        let total = widths.reduce(0, +) + CGFloat(cols.count - 1) * (sepW + gap * 2) + 4
+        let total = widths.reduce(0, +) + CGFloat(cols.count - 1) * gap + 4
         let img = NSImage(size: NSSize(width: total, height: 22), flipped: false) { _ in
             var x: CGFloat = 2
             for (n, c) in cols.enumerated() {
                 c.0.draw(at: NSPoint(x: x, y: 10))
                 c.1.draw(at: NSPoint(x: x, y: 0.5))
-                x += widths[n]
-                if n < cols.count - 1 {
-                    x += gap
-                    sepTop.draw(at: NSPoint(x: x, y: 10))
-                    sepBottom.draw(at: NSPoint(x: x, y: 0.5))
-                    x += sepW + gap
-                }
+                x += widths[n] + gap
             }
             return true
         }

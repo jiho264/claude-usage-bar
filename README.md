@@ -5,8 +5,8 @@ A macOS menu bar widget that shows your Claude Code 5-hour usage limit.
 - Two columns in the menu bar, usage on top and time left until the limit resets below:
 
   ```
-  5h:18% | 7d:11%
-  (1h 15m) | (4d 11h)
+  5h:18%  7d:11%
+  1h 15m  4d 11h
   ```
 
   The percentage is green below 80 %, yellow below 90 %, red from 90 %.

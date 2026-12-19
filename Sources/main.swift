@@ -135,9 +135,10 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func redraw() {
-        let l1 = "5h: " + Self.line(usage?.fiveHour, usage?.fiveHourResetsAt)
-        let l2 = "7d: " + Self.line(usage?.sevenDay, usage?.sevenDayResetsAt)
-        let img = Self.render(l1, l2, stale: errorText != nil)
+        let stale = errorText != nil
+        let l1 = Self.line("5h", usage?.fiveHour, usage?.fiveHourResetsAt, stale: stale)
+        let l2 = Self.line("7d", usage?.sevenDay, usage?.sevenDayResetsAt, stale: stale)
+        let img = Self.render(l1, l2)
         item.length = img.size.width
         item.button?.image = img
 
@@ -161,29 +162,35 @@ final class App: NSObject, NSApplicationDelegate {
         weekly.isHidden = weekly.title.isEmpty
     }
 
-    /// "18% (↺1h15m)"
-    static func line(_ pct: Double?, _ reset: Date?) -> String {
-        guard let pct else { return "–%" }
-        var s = "\(Int(pct.rounded()))%"
+    static let font = NSFont.monospacedSystemFont(ofSize: 9, weight: .medium)
+
+    /// green below 80 %, yellow below 90 %, red from 90 %
+    static func color(_ pct: Double) -> NSColor {
+        pct < 80 ? .systemGreen : pct < 90 ? .systemYellow : .systemRed
+    }
+
+    /// "5h: 18% (↺1h15m)" with only the percentage colored
+    static func line(_ name: String, _ pct: Double?, _ reset: Date?, stale: Bool) -> NSAttributedString {
+        let alpha: CGFloat = stale ? 0.5 : 1
+        let plain: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor.withAlphaComponent(alpha)]
+        let out = NSMutableAttributedString(string: "\(name): ", attributes: plain)
+        guard let pct else { out.append(NSAttributedString(string: "–%", attributes: plain)); return out }
+        out.append(NSAttributedString(string: "\(Int(pct.rounded()))%",
+                                      attributes: [.font: font, .foregroundColor: color(pct).withAlphaComponent(alpha)]))
         if let r = reset {
             let m = Int(max(r.timeIntervalSinceNow, 0) / 60)
             let t = m >= 1440 ? "\(m / 1440)d\(m % 1440 / 60)h"
                   : m >= 60 ? "\(m / 60)h\(m % 60)m" : "\(m)m"
-            s += " (↺\(t))"
+            out.append(NSAttributedString(string: " (↺\(t))", attributes: plain))
         }
-        return s
+        return out
     }
 
-    static func render(_ l1: String, _ l2: String, stale: Bool) -> NSImage {
-        let font = NSFont.monospacedSystemFont(ofSize: 9, weight: .medium)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font]
-        let w = ceil(max((l1 as NSString).size(withAttributes: attrs).width,
-                         (l2 as NSString).size(withAttributes: attrs).width)) + 4
+    static func render(_ l1: NSAttributedString, _ l2: NSAttributedString) -> NSImage {
+        let w = ceil(max(l1.size().width, l2.size().width)) + 4
         let img = NSImage(size: NSSize(width: w, height: 22), flipped: false) { _ in
-            let color = NSColor.labelColor.withAlphaComponent(stale ? 0.5 : 1)
-            let a: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-            (l1 as NSString).draw(at: NSPoint(x: 2, y: 11), withAttributes: a)
-            (l2 as NSString).draw(at: NSPoint(x: 2, y: 1), withAttributes: a)
+            l1.draw(at: NSPoint(x: 2, y: 11))
+            l2.draw(at: NSPoint(x: 2, y: 1))
             return true
         }
         img.isTemplate = false

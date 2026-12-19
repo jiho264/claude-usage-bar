@@ -95,10 +95,8 @@ final class BarsView: NSView {
     var usage: Usage?
     var stale = false
     override var isFlipped: Bool { true }
-    static let titleFont = NSFont.monospacedSystemFont(ofSize: 15, weight: .semibold)  // "5h  62%"
-    static let infoFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)     // "3h 00m left · 17:46"
 
-    init() { super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 100)) }
+    init() { super.init(frame: NSRect(x: 0, y: 0, width: 250, height: 82)) }
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirty: NSRect) {
@@ -111,15 +109,15 @@ final class BarsView: NSView {
         ]
         for (i, row) in rows.enumerated() {
             let (name, pct, reset, total, fmt) = row
-            let y = 8 + CGFloat(i) * 46
+            let y = 8 + CGFloat(i) * 38
             let left = NSAttributedString(string: "\(name)  " + (pct.map { "\(Int($0.rounded()))%" } ?? "–%"),
-                attributes: [.font: BarsView.titleFont, .foregroundColor: (pct.map { App.color($0) } ?? .labelColor).withAlphaComponent(a)])
+                attributes: [.font: App.bigFont, .foregroundColor: (pct.map { App.color($0) } ?? .labelColor).withAlphaComponent(a)])
             left.draw(at: NSPoint(x: 14, y: y))
             let right = NSAttributedString(string: reset.map { "\(App.timeLeft($0)) left · \(fmt.string(from: $0))" } ?? "–",
-                attributes: [.font: BarsView.infoFont, .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(a)])
-            right.draw(at: NSPoint(x: bounds.width - 14 - right.size().width, y: y + 4))
+                attributes: [.font: App.smallFont, .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(a)])
+            right.draw(at: NSPoint(x: bounds.width - 14 - right.size().width, y: y + 2))
 
-            let bar = NSRect(x: 14, y: y + 25, width: bounds.width - 28, height: 9)
+            let bar = NSRect(x: 14, y: y + 19, width: bounds.width - 28, height: 8)
             NSColor.labelColor.withAlphaComponent(0.15 * a).setFill()
             NSBezierPath(roundedRect: bar, xRadius: 4, yRadius: 4).fill()
             let p = min(max((pct ?? 0) / 100, 0), 1)

@@ -44,4 +44,24 @@ for i in 1 2 3 4 5; do
   launchctl bootstrap "gui/$UID" "$PLIST" 2>/dev/null && break
   [ $i -eq 5 ] && { echo "bootstrap failed" >&2; exit 1; }
 done
-echo "installed: $APP (LaunchAgent $LABEL)"
+# Token keep-alive: every 4 h one "hello" to Haiku so Claude Code refreshes its login (see keepalive.sh)
+KLABEL=$LABEL.keepalive
+KDIR="$HOME/.local/share/claude-usage-bar"
+KPLIST="$HOME/Library/LaunchAgents/$KLABEL.plist"
+mkdir -p "$KDIR"
+cp keepalive.sh "$KDIR/keepalive.sh"
+chmod +x "$KDIR/keepalive.sh"
+cat > "$KPLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$KLABEL</string>
+  <key>ProgramArguments</key><array><string>/bin/zsh</string><string>$KDIR/keepalive.sh</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>14400</integer>
+</dict></plist>
+EOF
+launchctl bootout "gui/$UID/$KLABEL" 2>/dev/null || true
+sleep 1
+launchctl bootstrap "gui/$UID" "$KPLIST"
+echo "installed: $APP (LaunchAgent $LABEL) + keep-alive (LaunchAgent $KLABEL, every 4 h)"

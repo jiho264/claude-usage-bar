@@ -101,8 +101,9 @@ final class BarsView: NSView {
 
     override func draw(_ dirty: NSRect) {
         let a: CGFloat = stale ? 0.5 : 1
-        let tf = DateFormatter(); tf.dateFormat = "HH:mm"
-        let wf = DateFormatter(); wf.dateFormat = "E HH:mm"
+        let en = Locale(identifier: "en_US_POSIX")   // English weekday names whatever the system language
+        let tf = DateFormatter(); tf.locale = en; tf.dateFormat = "HH:mm"
+        let wf = DateFormatter(); wf.locale = en; wf.dateFormat = "E HH:mm"
         let rows: [(String, Double?, Date?, TimeInterval, DateFormatter)] = [
             ("5h", usage?.fiveHour, usage?.fiveHourResetsAt, 5 * 3600, tf),
             ("7d", usage?.sevenDay, usage?.sevenDayResetsAt, 7 * 86400, wf),

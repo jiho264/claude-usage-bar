@@ -158,7 +158,7 @@ final class App: NSObject, NSApplicationDelegate {
         menu.addItem(barsItem)
         menu.addItem(status)
         menu.addItem(.separator())
-        let r = NSMenuItem(title: "Refresh now", action: #selector(refresh), keyEquivalent: "r")
+        let r = NSMenuItem(title: "Refresh now", action: #selector(refreshNow), keyEquivalent: "r")
         r.target = self
         menu.addItem(r)
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -168,6 +168,33 @@ final class App: NSObject, NSApplicationDelegate {
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer!, forMode: .common)
+        // After sleep the token may have expired and the 4-hour LaunchAgent did not run: check right after waking.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { self?.nextAPI = .distantPast; self?.refresh() }  // wait for the network
+        }
+    }
+
+    var renewing = false
+    var lastRenew = Date.distantPast
+
+    /// The access token expired and only Claude Code can refresh it: run the keep-alive script (one tiny Haiku message).
+    func renewLogin() {
+        let script = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/claude-usage-bar/keepalive.sh").path
+        guard !renewing, FileManager.default.fileExists(atPath: script) else { return }
+        renewing = true; lastRenew = Date()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = [script]
+        p.terminationHandler = { [weak self] _ in
+            DispatchQueue.main.async { self?.renewing = false; self?.nextAPI = .distantPast; self?.refresh() }
+        }
+        do { try p.run() } catch { renewing = false }
+    }
+
+    /// "Refresh now": ignore the once-a-minute limit, the 429 pause and the renew limit.
+    @objc func refreshNow() {
+        nextAPI = .distantPast; pausedUntil = .distantPast; lastRenew = .distantPast
+        refresh()
     }
 
     var apiUsage: Usage?
@@ -210,7 +237,12 @@ final class App: NSObject, NSApplicationDelegate {
                 if Self.readStatusline() == nil { errorText = "Not logged in to Claude Code (Keychain)" }
             } catch FetchError.http(let code, let retry) {
                 nextAPI = Date().addingTimeInterval(apiInterval)
-                if Self.readStatusline() == nil { errorText = "HTTP \(code)" }
+                if code == 401 {
+                    // Expired login: renew once (5-minute limit); if it is still 401 afterwards the sign-in itself has ended.
+                    let renewedJustNow = !renewing && Date().timeIntervalSince(lastRenew) < 300
+                    if renewedJustNow { if Self.readStatusline() == nil { errorText = "Sign-in ended: run claude auth login" } }
+                    else { renewLogin(); if Self.readStatusline() == nil { errorText = "Login expired, renewing…" } }
+                } else if Self.readStatusline() == nil { errorText = "HTTP \(code)" }
                 if code == 429 { pausedUntil = Date().addingTimeInterval(max(retry ?? 60, 30)) }
             } catch {
                 nextAPI = Date().addingTimeInterval(apiInterval)

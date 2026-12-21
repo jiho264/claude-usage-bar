@@ -44,7 +44,7 @@ for i in 1 2 3 4 5; do
   launchctl bootstrap "gui/$UID" "$PLIST" 2>/dev/null && break
   [ $i -eq 5 ] && { echo "bootstrap failed" >&2; exit 1; }
 done
-# Token keep-alive: every 4 h one "hello" to Haiku so Claude Code refreshes its login (see keepalive.sh)
+# Token keep-alive: every 4 h one "DO NOT ANSWER" message to Haiku so Claude Code refreshes its login (see keepalive.sh)
 KLABEL=$LABEL.keepalive
 KDIR="$HOME/.local/share/claude-usage-bar"
 KPLIST="$HOME/Library/LaunchAgents/$KLABEL.plist"

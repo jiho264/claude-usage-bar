@@ -142,7 +142,7 @@ final class BarsView: NSView {
     }
 }
 
-final class App: NSObject, NSApplicationDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: 88)
     let fetcher = Fetcher()
     var usage: Usage?
@@ -176,6 +176,7 @@ final class App: NSObject, NSApplicationDelegate {
         r.target = self
         menu.addItem(r)
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         item.menu = menu
         if let c = Self.loadCache() { usage = c; errorText = "cached" }  // shown dimmed until the first fetch succeeds
         redraw()
@@ -236,7 +237,14 @@ final class App: NSObject, NSApplicationDelegate {
 
     var apiUsage: Usage?
     var nextAPI = Date.distantPast
-    let apiInterval: TimeInterval = 180  // the status line value only moves when a session gets a response, so check the API too (kept well apart: the endpoint rate-limits)
+    let apiInterval: TimeInterval = 60   // the status line value lags (it only moves when a session gets a response), so the API is the accurate source; a 429 block (kept on disk) protects it
+    var lastAPICall = Date.distantPast
+
+    /// Opening the menu: fetch fresh numbers now (at most once per 15 s) instead of showing up to a minute old ones.
+    func menuWillOpen(_ menu: NSMenu) {
+        if Date().timeIntervalSince(lastAPICall) >= 15 { nextAPI = .distantPast }
+        refresh()
+    }
 
     /// The newer of two readings of one window: a later reset time is a newer window; within the same window usage only grows.
     static func pick(_ a: (Double?, Date?), _ b: (Double?, Date?)) -> (Double?, Date?) {
@@ -262,6 +270,7 @@ final class App: NSObject, NSApplicationDelegate {
         redraw()
         guard !inFlight, Date() >= pausedUntil, Date() >= nextAPI else { return }
         inFlight = true
+        lastAPICall = Date()
         Task { @MainActor in
             defer { inFlight = false; redraw() }
             do {

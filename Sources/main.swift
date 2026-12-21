@@ -28,6 +28,8 @@ func parseDate(_ s: String?) -> Date? {
 final class Fetcher {
     private var token: String?
     private var expiresAt: Date?
+    /// When the access token read last expires; used to tell whether a renew changed anything.
+    var tokenExpiry: Date? { expiresAt }
 
     /// Reads the Claude Code OAuth credentials from the Keychain.
     private func loadToken() -> Bool {
@@ -146,17 +148,29 @@ final class App: NSObject, NSApplicationDelegate {
     var usage: Usage?
     var errorText: String?
     var inFlight = false
-    var pausedUntil = Date.distantPast
+    /// A 429 block outlives restarts: kept in a file (an epoch), so relaunching does not hammer the API again.
+    static let cacheDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/claude-usage-bar")
+    static let blockFile = cacheDir.appendingPathComponent("ratelimit_until")
+    var pausedUntil: Date = {
+        let s = try? String(contentsOf: App.blockFile, encoding: .utf8)
+        return s.flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }.map { Date(timeIntervalSince1970: $0) } ?? .distantPast
+    }() {
+        didSet { try? "\(pausedUntil.timeIntervalSince1970)".write(to: Self.blockFile, atomically: true, encoding: .utf8) }
+    }
+    var terminalExpiry: Date?      // token expiry at the time a renew failed: no more renews until it changes (a re-login)
+    var lastManual = Date.distantPast
     var timer: Timer?
     let bars = BarsView()
     let barsItem = NSMenuItem()
     let status = NSMenuItem(title: "", action: nil, keyEquivalent: "")  // error / loading line
+    let loginNote = NSMenuItem(title: "", action: nil, keyEquivalent: "")  // "Sign-in ends by Dec 29" when it is close
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let menu = NSMenu()
         barsItem.view = bars
         menu.addItem(barsItem)
         menu.addItem(status)
+        menu.addItem(loginNote)
         menu.addItem(.separator())
         let r = NSMenuItem(title: "Refresh now", action: #selector(refreshNow), keyEquivalent: "r")
         r.target = self
@@ -177,29 +191,52 @@ final class App: NSObject, NSApplicationDelegate {
     var renewing = false
     var lastRenew = Date.distantPast
 
-    /// The access token expired and only Claude Code can refresh it: run the keep-alive script (one tiny Haiku message).
+    /// The access token expired and only Claude Code can refresh it: run the installed keep-alive script, which
+    /// asks Claude Code to renew it (`claude auth status` first, a minimal Haiku message only if that is not enough).
+    /// The child gets a bare environment (HOME and PATH only), so nothing from the widget's environment leaks.
     func renewLogin() {
         let script = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/claude-usage-bar/keepalive.sh").path
         guard !renewing, FileManager.default.fileExists(atPath: script) else { return }
         renewing = true; lastRenew = Date()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = [script]
+        p.arguments = [script, "--force"]
+        // USER is needed too: Claude Code finds its Keychain item by the account name.
+        p.environment = ["HOME": NSHomeDirectory(), "USER": NSUserName(), "LOGNAME": NSUserName(), "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
         p.terminationHandler = { [weak self] _ in
             DispatchQueue.main.async { self?.renewing = false; self?.nextAPI = .distantPast; self?.refresh() }
         }
         do { try p.run() } catch { renewing = false }
     }
 
-    /// "Refresh now": ignore the once-a-minute limit, the 429 pause and the renew limit.
+    /// "Refresh now": skips the regular API interval and the renew cooldown, but not a 429 block or a failed sign-in,
+    /// and at most once per 30 s.
     @objc func refreshNow() {
-        nextAPI = .distantPast; pausedUntil = .distantPast; lastRenew = .distantPast
+        guard Date().timeIntervalSince(lastManual) >= 30 else { return }
+        lastManual = Date()
+        nextAPI = .distantPast; lastRenew = .distantPast
         refresh()
+    }
+
+    static func clock(_ d: Date) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "HH:mm"
+        return f.string(from: d)
+    }
+
+    /// The sign-in has a fixed end date that renewing the token does not move (`claude auth status` reports it;
+    /// keepalive.sh stores it). Shown only in the last 7 days.
+    static func loginNoteText() -> String? {
+        guard let raw = try? String(contentsOf: cacheDir.appendingPathComponent("login_expires"), encoding: .utf8),
+              let end = parseDate(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              end.timeIntervalSinceNow < 7 * 86400 else { return nil }
+        if end <= Date() { return "⚠︎ Sign-in ended: run claude auth login" }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "MMM d"
+        return "⚠︎ Sign-in ends by \(f.string(from: end)): run claude auth login before then"
     }
 
     var apiUsage: Usage?
     var nextAPI = Date.distantPast
-    let apiInterval: TimeInterval = 60   // the status line value only moves when a session gets a response, so check the API too
+    let apiInterval: TimeInterval = 180  // the status line value only moves when a session gets a response, so check the API too (kept well apart: the endpoint rate-limits)
 
     /// The newer of two readings of one window: a later reset time is a newer window; within the same window usage only grows.
     static func pick(_ a: (Double?, Date?), _ b: (Double?, Date?)) -> (Double?, Date?) {
@@ -237,13 +274,28 @@ final class App: NSObject, NSApplicationDelegate {
                 if Self.readStatusline() == nil { errorText = "Not logged in to Claude Code (Keychain)" }
             } catch FetchError.http(let code, let retry) {
                 nextAPI = Date().addingTimeInterval(apiInterval)
+                var message = "HTTP \(code)"
                 if code == 401 {
-                    // Expired login: renew once (5-minute limit); if it is still 401 afterwards the sign-in itself has ended.
-                    let renewedJustNow = !renewing && Date().timeIntervalSince(lastRenew) < 300
-                    if renewedJustNow { if Self.readStatusline() == nil { errorText = "Sign-in ended: run claude auth login" } }
-                    else { renewLogin(); if Self.readStatusline() == nil { errorText = "Login expired, renewing…" } }
-                } else if Self.readStatusline() == nil { errorText = "HTTP \(code)" }
-                if code == 429 { pausedUntil = Date().addingTimeInterval(max(retry ?? 60, 30)) }
+                    // Expired login: ask Claude Code to renew it (5-minute cooldown). If it is still 401 right after a renew,
+                    // the sign-in itself has ended: stop renewing until the Keychain token changes (a re-login).
+                    let expiry = fetcher.tokenExpiry
+                    if let t = terminalExpiry, t == expiry {
+                        message = "Sign-in ended: run claude auth login"
+                    } else if !renewing && Date().timeIntervalSince(lastRenew) < 300 {
+                        terminalExpiry = expiry
+                        message = "Sign-in ended: run claude auth login"
+                    } else {
+                        terminalExpiry = nil
+                        renewLogin()
+                        message = "Login expired, renewing…"
+                    }
+                }
+                if code == 429 {
+                    // Honour Retry-After, else 5 minutes; the block survives a restart.
+                    pausedUntil = Date().addingTimeInterval(max(retry ?? 300, 60))
+                    message = "Rate limited until \(Self.clock(pausedUntil))"
+                }
+                if Self.readStatusline() == nil { errorText = message }
             } catch {
                 nextAPI = Date().addingTimeInterval(apiInterval)
                 if Self.readStatusline() == nil { errorText = "Network error" }
@@ -263,8 +315,12 @@ final class App: NSObject, NSApplicationDelegate {
         bars.stale = stale
         bars.needsDisplay = true
         if let e = errorText { status.title = usage != nil ? "⚠︎ \(e) (showing last value)" : e }
-        else { status.title = usage == nil ? "Loading…" : "" }
+        else if usage == nil { status.title = "Loading…" }
+        else if pausedUntil > Date() { status.title = "API paused until \(Self.clock(pausedUntil)) (rate limit)" }
+        else { status.title = "" }
         status.isHidden = status.title.isEmpty
+        loginNote.title = Self.loginNoteText() ?? ""
+        loginNote.isHidden = loginNote.title.isEmpty
     }
 
     // Last good value, so a restart (or a 429 pause) does not blank the widget.

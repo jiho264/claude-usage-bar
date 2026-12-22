@@ -169,6 +169,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var terminalExpiry: Date?      // token expiry at the time a renew failed: no more renews until it changes (a re-login)
     var lastManual = Date.distantPast
     var timer: Timer?
+    var blinkTimer: Timer?
+    var colonOn = true
+    /// The colons after "5h" and "7d" blink like a clock only while the last API answer is at most this old.
+    let freshLimit: TimeInterval = 35   // 30 s polling plus the request
+    var isFresh: Bool { errorText == nil && Date().timeIntervalSince(lastAPIOK) <= freshLimit }
     let bars = BarsView()
     let barsItem = NSMenuItem()
     let status = NSMenuItem(title: "", action: nil, keyEquivalent: "")  // error / loading line
@@ -192,6 +197,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer!, forMode: .common)
+        blinkTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.blink() }
+        RunLoop.main.add(blinkTimer!, forMode: .common)   // keeps blinking while the menu is open
         // After sleep the token may have expired and the 4-hour LaunchAgent did not run: check right after waking.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 8) { self?.nextAPI = .distantPast; self?.refresh() }  // wait for the network
@@ -249,10 +256,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var apiProblem: String?            // why the last attempt failed
     /// The status line file alone can be hours old (an idle session keeps rewriting its last values with a fresh
     /// time stamp), so only an API answer counts as current: none for over a minute (or none yet) dims the widget.
-    /// 65 s = the 55 s polling interval plus the 5 s timer tick and the request itself.
+    /// 65 s = "over a minute", with a little room for the request; two missed 30 s polls reach it.
     var apiOld: Bool { Date().timeIntervalSince(lastAPIOK) > 65 }
     var nextAPI = Date.distantPast
-    let apiInterval: TimeInterval = 55   // the API is the accurate source (the status line value lags); a 429 block (kept on disk) protects it
+    let apiInterval: TimeInterval = 28   // every 30 s on the 5 s tick. The API is the accurate source (the status line value lags); a 429 block (kept on disk) protects it
     var lastAPICall = Date.distantPast
 
     /// Opening the menu: fetch fresh numbers now (at most once per 15 s) instead of showing up to a minute old ones.
@@ -331,13 +338,24 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    func redraw() {
+    func blink() {
+        let on = isFresh ? !colonOn : true    // stale: steady colons
+        if on != colonOn { colonOn = on; drawIcon() }
+    }
+
+    /// Menu bar image only (also redrawn by the blink).
+    func drawIcon() {
         let stale = errorText != nil || apiOld
-        let c1 = Self.column("5h", usage?.fiveHour, usage?.fiveHourResetsAt, stale: stale)
-        let c2 = Self.column("7d", usage?.sevenDay, usage?.sevenDayResetsAt, stale: stale)
+        let c1 = Self.column("5h", usage?.fiveHour, usage?.fiveHourResetsAt, stale: stale, colon: colonOn)
+        let c2 = Self.column("7d", usage?.sevenDay, usage?.sevenDayResetsAt, stale: stale, colon: colonOn)
         let img = Self.render([c1, c2], stale: stale)
         item.length = img.size.width
         item.button?.image = img
+    }
+
+    func redraw() {
+        let stale = errorText != nil || apiOld
+        drawIcon()
 
         bars.usage = usage
         bars.stale = stale
@@ -409,10 +427,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// One column: top "5h: 21%" (big, percentage colored), bottom "(1h08m)" (small)
-    static func column(_ name: String, _ pct: Double?, _ reset: Date?, stale: Bool) -> (NSAttributedString, NSAttributedString) {
+    static func column(_ name: String, _ pct: Double?, _ reset: Date?, stale: Bool, colon: Bool) -> (NSAttributedString, NSAttributedString) {
         let alpha: CGFloat = stale ? 0.5 : 1
         let label = NSColor.labelColor.withAlphaComponent(alpha)
         let top = NSMutableAttributedString(string: "\(name):", attributes: [.font: nameFont, .foregroundColor: label])
+        // Hidden by colour, not removed, so the width never changes while blinking.
+        if !colon { top.addAttribute(.foregroundColor, value: NSColor.clear, range: NSRange(location: name.utf16.count, length: 1)) }
         if let pct {
             top.append(NSAttributedString(string: "\(Int(pct.rounded()))%",
                 attributes: [.font: bigFont, .foregroundColor: color(pct).withAlphaComponent(alpha)]))

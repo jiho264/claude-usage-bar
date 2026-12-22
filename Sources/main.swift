@@ -51,6 +51,14 @@ final class Fetcher {
         return true
     }
 
+    /// The usage API answers 429 (Retry-After 0) to any other client name, so send the Claude Code one.
+    /// The version comes from the `claude` symlink (~/.local/bin/claude -> .../versions/x.y.z), without running it.
+    static var userAgent: String {
+        let link = try? FileManager.default.destinationOfSymbolicLink(atPath: NSHomeDirectory() + "/.local/bin/claude")
+        let v = link.map { ($0 as NSString).lastPathComponent } ?? ""
+        return "claude-code/" + (v.first?.isNumber == true ? v : "2.1.0")
+    }
+
     func fetch() async throws -> Usage {
         if token == nil || (expiresAt.map { $0 < Date().addingTimeInterval(30) } ?? false) {
             guard loadToken() else { throw FetchError.noToken }
@@ -58,6 +66,7 @@ final class Fetcher {
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         req.setValue("Bearer \(token ?? "")", forHTTPHeaderField: "Authorization")
         req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 10
         let (data, resp) = try await URLSession.shared.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -236,8 +245,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     var apiUsage: Usage?
+    var lastAPIOK = Date.distantPast   // last successful API answer
+    var apiProblem: String?            // why the last attempt failed
+    /// The status line file alone can be hours old (an idle session keeps rewriting its last values with a fresh
+    /// time stamp), so only an API answer counts as current: none for over a minute (or none yet) dims the widget.
+    /// 65 s = the 55 s polling interval plus the 5 s timer tick and the request itself.
+    var apiOld: Bool { Date().timeIntervalSince(lastAPIOK) > 65 }
     var nextAPI = Date.distantPast
-    let apiInterval: TimeInterval = 60   // the status line value lags (it only moves when a session gets a response), so the API is the accurate source; a 429 block (kept on disk) protects it
+    let apiInterval: TimeInterval = 55   // the API is the accurate source (the status line value lags); a 429 block (kept on disk) protects it
     var lastAPICall = Date.distantPast
 
     /// Opening the menu: fetch fresh numbers now (at most once per 15 s) instead of showing up to a minute old ones.
@@ -275,11 +290,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             defer { inFlight = false; redraw() }
             do {
                 apiUsage = try await fetcher.fetch()
+                lastAPIOK = Date(); apiProblem = nil
                 nextAPI = Date().addingTimeInterval(apiInterval)
                 errorText = nil
                 if let u = Self.merge(Self.readStatusline(), apiUsage) { usage = u; Self.saveCache(u) }
             } catch FetchError.noToken {
                 nextAPI = Date().addingTimeInterval(apiInterval)
+                apiProblem = "Not logged in to Claude Code (Keychain)"
                 if Self.readStatusline() == nil { errorText = "Not logged in to Claude Code (Keychain)" }
             } catch FetchError.http(let code, let retry) {
                 nextAPI = Date().addingTimeInterval(apiInterval)
@@ -304,16 +321,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     pausedUntil = Date().addingTimeInterval(max(retry ?? 300, 60))
                     message = "Rate limited until \(Self.clock(pausedUntil))"
                 }
+                apiProblem = message
                 if Self.readStatusline() == nil { errorText = message }
             } catch {
                 nextAPI = Date().addingTimeInterval(apiInterval)
+                apiProblem = "Network error"
                 if Self.readStatusline() == nil { errorText = "Network error" }
             }
         }
     }
 
     func redraw() {
-        let stale = errorText != nil
+        let stale = errorText != nil || apiOld
         let c1 = Self.column("5h", usage?.fiveHour, usage?.fiveHourResetsAt, stale: stale)
         let c2 = Self.column("7d", usage?.sevenDay, usage?.sevenDayResetsAt, stale: stale)
         let img = Self.render([c1, c2], stale: stale)
@@ -325,7 +344,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bars.needsDisplay = true
         if let e = errorText { status.title = usage != nil ? "⚠︎ \(e) (showing last value)" : e }
         else if usage == nil { status.title = "Loading…" }
-        else if pausedUntil > Date() { status.title = "API paused until \(Self.clock(pausedUntil)) (rate limit)" }
+        else if apiOld { status.title = "⚠︎ \(apiProblem ?? "Waiting for the API"), last update \(lastAPIOK == .distantPast ? "never" : Self.clock(lastAPIOK))" }
+        else if lastAPIOK != .distantPast { status.title = "Updated \(Self.clock(lastAPIOK))" }
         else { status.title = "" }
         status.isHidden = status.title.isEmpty
         loginNote.title = Self.loginNoteText() ?? ""

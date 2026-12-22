@@ -10,29 +10,13 @@ A macOS menu bar widget that shows your Claude Code 5-hour usage limit.
   ```
 
   The percentage is green below 80 %, yellow below 90 %, red from 90 %.
-- Refreshes every 5 seconds. Click for exact reset times.
+- Refreshes every 30 seconds; the colons blink while the numbers are current, and the widget dims after a minute without an answer. Click for bars and exact reset times.
 
 ## Data source
 
-1. **Claude Code status line (preferred, no network).** Claude Code passes `rate_limits` to your status line command on every refresh. Add this to the python part of your status line script, after `rl = d.get('rate_limits', {}) or {}` and the `r5_obj` / `r7_obj` lines:
+The widget reads the OAuth token Claude Code keeps in your login Keychain (`Claude Code-credentials`, read only) and queries `/api/oauth/usage`. macOS may ask once for Keychain access; choose "Always Allow". An hourly LaunchAgent (`keepalive.sh`) asks Claude Code to renew the token when it is about to expire, so the widget keeps working while you are not using Claude Code.
 
-   ```python
-   import os, json, datetime
-   try:
-       if rl:
-           cd = os.path.expanduser('~/.cache/claude-usage-bar')
-           os.makedirs(cd, exist_ok=True)
-           with open(cd + '/rate_limits.json.tmp', 'w') as f:
-               json.dump({'five_hour': r5_obj, 'seven_day': r7_obj, 'ts': datetime.datetime.now().timestamp()}, f)
-           os.replace(cd + '/rate_limits.json.tmp', cd + '/rate_limits.json')
-   except Exception:
-       pass
-   ```
-
-   The widget reads that file every 5 seconds. Values older than 2 minutes (no Claude Code session open) are ignored.
-2. **Fallback: the usage API.** If the file is stale, the widget reads the OAuth token Claude Code keeps in your login Keychain (`Claude Code-credentials`) and queries `/api/oauth/usage`. This endpoint is undocumented and rate limited: on HTTP 429 the widget pauses for `Retry-After` and keeps the last value dimmed. macOS asks once for Keychain access; choose "Always Allow".
-
-The last good value is also cached, so a restart does not blank the widget.
+The last good value is cached, so a restart does not blank the widget.
 
 ## Install
 
@@ -45,4 +29,4 @@ Requires Xcode command line tools (`swiftc`). Quick check without the UI: `~/App
 
 ## Notes
 
-The usage endpoint (`/api/oauth/usage`) is undocumented and may change. On HTTP 429 the widget pauses polling for the `Retry-After` time (at least 30 s) and keeps showing the last value dimmed.
+The usage endpoint (`/api/oauth/usage`) is undocumented and may change. On HTTP 429 the widget pauses polling for the `Retry-After` time (5 minutes if none is given) and keeps showing the last value dimmed.

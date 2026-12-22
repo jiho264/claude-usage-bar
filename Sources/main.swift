@@ -1,8 +1,8 @@
 import Cocoa
 
 // Claude usage menu bar widget.
-// Polls the usage of the account logged in to Claude Code (Keychain token) every 5 seconds and shows
-// it in the menu bar as
+// Polls the usage API every 30 s with the token of the account logged in to Claude Code (Keychain) and
+// shows it in the menu bar as
 //   two columns: "5h:18%" over "1h 15m", and "7d:11%" over "4d 11h"
 
 let pollInterval: TimeInterval = 5
@@ -28,8 +28,6 @@ func parseDate(_ s: String?) -> Date? {
 final class Fetcher {
     private var token: String?
     private var expiresAt: Date?
-    /// When the access token read last expires; used to tell whether a renew changed anything.
-    var tokenExpiry: Date? { expiresAt }
 
     /// Reads the Claude Code OAuth credentials from the Keychain.
     private func loadToken() -> Bool {
@@ -155,7 +153,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: 88)
     let fetcher = Fetcher()
     var usage: Usage?
-    var errorText: String?
     var inFlight = false
     /// A 429 block outlives restarts: kept in a file (an epoch), so relaunching does not hammer the API again.
     static let cacheDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/claude-usage-bar")
@@ -166,14 +163,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }() {
         didSet { try? "\(pausedUntil.timeIntervalSince1970)".write(to: Self.blockFile, atomically: true, encoding: .utf8) }
     }
-    var terminalExpiry: Date?      // token expiry at the time a renew failed: no more renews until it changes (a re-login)
     var lastManual = Date.distantPast
     var timer: Timer?
     var blinkTimer: Timer?
     var colonOn = true
     /// The colons after "5h" and "7d" blink like a clock only while the last API answer is at most this old.
     let freshLimit: TimeInterval = 35   // 30 s polling plus the request
-    var isFresh: Bool { errorText == nil && Date().timeIntervalSince(lastAPIOK) <= freshLimit }
+    var isFresh: Bool { apiProblem == nil && Date().timeIntervalSince(lastAPIOK) <= freshLimit }
     let bars = BarsView()
     let barsItem = NSMenuItem()
     let status = NSMenuItem(title: "", action: nil, keyEquivalent: "")  // error / loading line
@@ -192,14 +188,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         menu.delegate = self
         item.menu = menu
-        if let c = Self.loadCache() { usage = c; errorText = "cached" }  // shown dimmed until the first fetch succeeds
+        usage = Self.loadCache()   // shown dimmed until the first fetch succeeds
         redraw()
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer!, forMode: .common)
         blinkTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.blink() }
         RunLoop.main.add(blinkTimer!, forMode: .common)   // keeps blinking while the menu is open
-        // After sleep the token may have expired and the 4-hour LaunchAgent did not run: check right after waking.
+        // After sleep the token may have expired and the hourly LaunchAgent did not run: check right after waking.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 8) { self?.nextAPI = .distantPast; self?.refresh() }  // wait for the network
         }
@@ -207,6 +203,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     var renewing = false
     var lastRenew = Date.distantPast
+    var renewTries = 0   // renews since the last good answer: each one doubles the wait, up to an hour
 
     /// The access token expired and only Claude Code can refresh it: run the installed keep-alive script, which
     /// asks Claude Code to renew it (`claude auth status` first, a minimal Haiku message only if that is not enough).
@@ -226,7 +223,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do { try p.run() } catch { renewing = false }
     }
 
-    /// "Refresh now": skips the regular API interval and the renew cooldown, but not a 429 block or a failed sign-in,
+    /// "Refresh now": skips the regular API interval and the renew cooldown, but not a 429 block,
     /// and at most once per 30 s.
     @objc func refreshNow() {
         guard Date().timeIntervalSince(lastManual) >= 30 else { return }
@@ -251,15 +248,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return "⚠︎ Sign-in ends by \(f.string(from: end)): run claude auth login before then"
     }
 
-    var apiUsage: Usage?
     var lastAPIOK = Date.distantPast   // last successful API answer
     var apiProblem: String?            // why the last attempt failed
-    /// The status line file alone can be hours old (an idle session keeps rewriting its last values with a fresh
-    /// time stamp), so only an API answer counts as current: none for over a minute (or none yet) dims the widget.
+    /// No API answer for over a minute (or none yet) dims the widget.
     /// 65 s = "over a minute", with a little room for the request; two missed 30 s polls reach it.
     var apiOld: Bool { Date().timeIntervalSince(lastAPIOK) > 65 }
     var nextAPI = Date.distantPast
-    let apiInterval: TimeInterval = 28   // every 30 s on the 5 s tick. The API is the accurate source (the status line value lags); a 429 block (kept on disk) protects it
+    let apiInterval: TimeInterval = 28   // every 30 s on the 5 s tick. A 429 block (kept on disk) protects the API
     var lastAPICall = Date.distantPast
 
     /// Opening the menu: fetch fresh numbers now (at most once per 15 s) instead of showing up to a minute old ones.
@@ -268,72 +263,33 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
     }
 
-    /// The newer of two readings of one window: a later reset time is a newer window; within the same window usage only grows.
-    static func pick(_ a: (Double?, Date?), _ b: (Double?, Date?)) -> (Double?, Date?) {
-        guard let ap = a.0 else { return b }
-        guard let bp = b.0 else { return a }
-        if let ad = a.1, let bd = b.1, abs(ad.timeIntervalSince(bd)) > 60 { return ad > bd ? a : b }
-        return (max(ap, bp), a.1 ?? b.1)
-    }
-
-    static func merge(_ a: Usage?, _ b: Usage?) -> Usage? {
-        guard let a else { return b }
-        guard let b else { return a }
-        let f = pick((a.fiveHour, a.fiveHourResetsAt), (b.fiveHour, b.fiveHourResetsAt))
-        let w = pick((a.sevenDay, a.sevenDayResetsAt), (b.sevenDay, b.sevenDayResetsAt))
-        return Usage(fiveHour: f.0 ?? a.fiveHour, fiveHourResetsAt: f.1, sevenDay: w.0, sevenDayResetsAt: w.1)
-    }
-
+    /// Runs on every 5 s tick: redraws (time left moves on) and calls the API when it is due.
     @objc func refresh() {
-        // Status line file (no network) shows immediately; the API reading, at most once a minute, corrects it.
-        let fileU = Self.readStatusline()
-        if fileU != nil { errorText = nil }
-        if let u = Self.merge(fileU, apiUsage) { usage = u; Self.saveCache(u) }
         redraw()
         guard !inFlight, Date() >= pausedUntil, Date() >= nextAPI else { return }
         inFlight = true
         lastAPICall = Date()
         Task { @MainActor in
-            defer { inFlight = false; redraw() }
+            defer { inFlight = false; nextAPI = max(nextAPI, lastAPICall.addingTimeInterval(apiInterval)); redraw() }
             do {
-                apiUsage = try await fetcher.fetch()
-                lastAPIOK = Date(); apiProblem = nil
-                nextAPI = Date().addingTimeInterval(apiInterval)
-                errorText = nil
-                if let u = Self.merge(Self.readStatusline(), apiUsage) { usage = u; Self.saveCache(u) }
+                let u = try await fetcher.fetch()
+                usage = u; Self.saveCache(u)
+                lastAPIOK = Date(); apiProblem = nil; renewTries = 0
             } catch FetchError.noToken {
-                nextAPI = Date().addingTimeInterval(apiInterval)
                 apiProblem = "Not logged in to Claude Code (Keychain)"
-                if Self.readStatusline() == nil { errorText = "Not logged in to Claude Code (Keychain)" }
-            } catch FetchError.http(let code, let retry) {
-                nextAPI = Date().addingTimeInterval(apiInterval)
-                var message = "HTTP \(code)"
-                if code == 401 {
-                    // Expired login: ask Claude Code to renew it (5-minute cooldown). If it is still 401 right after a renew,
-                    // the sign-in itself has ended: stop renewing until the Keychain token changes (a re-login).
-                    let expiry = fetcher.tokenExpiry
-                    if let t = terminalExpiry, t == expiry {
-                        message = "Sign-in ended: run claude auth login"
-                    } else if !renewing && Date().timeIntervalSince(lastRenew) < 300 {
-                        terminalExpiry = expiry
-                        message = "Sign-in ended: run claude auth login"
-                    } else {
-                        terminalExpiry = nil
-                        renewLogin()
-                        message = "Login expired, renewing…"
-                    }
-                }
-                if code == 429 {
-                    // Honour Retry-After, else 5 minutes; the block survives a restart.
-                    pausedUntil = Date().addingTimeInterval(max(retry ?? 300, 60))
-                    message = "Rate limited until \(Self.clock(pausedUntil))"
-                }
-                apiProblem = message
-                if Self.readStatusline() == nil { errorText = message }
+            } catch FetchError.http(401, _) {
+                // Expired login: ask Claude Code to renew it, waiting 5, 10, 20, 40, then 60 minutes between tries.
+                let wait = min(300 * pow(2, Double(max(renewTries - 1, 0))), 3600)
+                if !renewing && Date().timeIntervalSince(lastRenew) >= wait { renewTries += 1; renewLogin() }
+                apiProblem = renewing ? "Login expired, renewing…" : "Login expired: if this stays, run claude auth login"
+            } catch FetchError.http(429, let retry) {
+                // Honour Retry-After, else 5 minutes; the block survives a restart.
+                pausedUntil = Date().addingTimeInterval(max(retry ?? 300, 60))
+                apiProblem = "Rate limited until \(Self.clock(pausedUntil))"
+            } catch FetchError.http(let code, _) {
+                apiProblem = "HTTP \(code)"
             } catch {
-                nextAPI = Date().addingTimeInterval(apiInterval)
                 apiProblem = "Network error"
-                if Self.readStatusline() == nil { errorText = "Network error" }
             }
         }
     }
@@ -345,26 +301,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Menu bar image only (also redrawn by the blink).
     func drawIcon() {
-        let stale = errorText != nil || apiOld
+        let stale = apiOld
         let c1 = Self.column("5h", usage?.fiveHour, usage?.fiveHourResetsAt, stale: stale, colon: colonOn)
         let c2 = Self.column("7d", usage?.sevenDay, usage?.sevenDayResetsAt, stale: stale, colon: colonOn)
-        let img = Self.render([c1, c2], stale: stale)
+        let img = Self.render([c1, c2])
         item.length = img.size.width
         item.button?.image = img
     }
 
     func redraw() {
-        let stale = errorText != nil || apiOld
         drawIcon()
-
         bars.usage = usage
-        bars.stale = stale
+        bars.stale = apiOld
         bars.needsDisplay = true
-        if let e = errorText { status.title = usage != nil ? "⚠︎ \(e) (showing last value)" : e }
-        else if usage == nil { status.title = "Loading…" }
-        else if apiOld { status.title = "⚠︎ \(apiProblem ?? "Waiting for the API"), last update \(lastAPIOK == .distantPast ? "never" : Self.clock(lastAPIOK))" }
-        else if lastAPIOK != .distantPast { status.title = "Updated \(Self.clock(lastAPIOK))" }
-        else { status.title = "" }
+        let last = lastAPIOK == .distantPast ? "never" : Self.clock(lastAPIOK)
+        if apiProblem != nil || (apiOld && usage != nil) { status.title = "⚠︎ \(apiProblem ?? "Waiting for the API"), last update \(last)" }
+        else if lastAPIOK == .distantPast { status.title = "Loading…" }
+        else { status.title = "Updated \(last)" }
         status.isHidden = status.title.isEmpty
         loginNote.title = Self.loginNoteText() ?? ""
         loginNote.isHidden = loginNote.title.isEmpty
@@ -387,27 +340,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let seven = d["seven"] ?? -1, sr = d["sevenReset"] ?? 0
         return Usage(fiveHour: five, fiveHourResetsAt: Date(timeIntervalSince1970: fr),
                      sevenDay: seven >= 0 ? seven : nil, sevenDayResetsAt: sr > 0 ? Date(timeIntervalSince1970: sr) : nil)
-    }
-
-    /// ~/.cache/claude-usage-bar/rate_limits.json, written by the status line script on every refresh.
-    /// Ignored when older than 2 minutes (no session open) so the API fallback takes over.
-    static func readStatusline() -> Usage? {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".cache/claude-usage-bar/rate_limits.json")
-        guard let data = try? Data(contentsOf: url),
-              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let ts = (j["ts"] as? NSNumber)?.doubleValue, Date().timeIntervalSince1970 - ts < 120,
-              let five = j["five_hour"] as? [String: Any],
-              let p5 = (five["used_percentage"] as? NSNumber)?.doubleValue else { return nil }
-        func date(_ o: Any?) -> Date? {
-            guard var t = (o as? NSNumber)?.doubleValue, t > 0 else { return nil }
-            if t > 1e12 { t /= 1000 }
-            return Date(timeIntervalSince1970: t)
-        }
-        let seven = j["seven_day"] as? [String: Any]
-        return Usage(fiveHour: p5, fiveHourResetsAt: date(five["resets_at"]),
-                     sevenDay: (seven?["used_percentage"] as? NSNumber)?.doubleValue,
-                     sevenDayResetsAt: date(seven?["resets_at"]))
     }
 
     static let bigFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)  // percentage
@@ -444,7 +376,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return (top, bottom)
     }
 
-    static func render(_ cols: [(NSAttributedString, NSAttributedString)], stale: Bool) -> NSImage {
+    static func render(_ cols: [(NSAttributedString, NSAttributedString)]) -> NSImage {
         let gap: CGFloat = 8   // plain space between the 5h and 7d columns, no separator
         let widths = cols.map { ceil(max($0.0.size().width, $0.1.size().width)) }
         let total = widths.reduce(0, +) + CGFloat(cols.count - 1) * gap + 4

@@ -37,7 +37,7 @@ run_limited() {
   ( sleep "$limit"; kill $pid 2>/dev/null ) &
   local wd=$!
   wait $pid; local rc=$?
-  kill $wd 2>/dev/null
+  pkill -P $wd 2>/dev/null; kill $wd 2>/dev/null   # the sleep too, not only its subshell
   return $rc
 }
 
@@ -66,5 +66,6 @@ fi
 after=$(token_minutes)
 
 warn=$(grep '^Warning' "$DIR/keepalive.out" | head -1 | head -c 90)
+rm -f "$DIR/keepalive.out"   # `auth status` output names the account: do not keep it
 log "renew via=$step token_min=${before:-?}->${mid:-?}->${after:-?} auth_status_rc=$rc1 ping_rc=${rc2:--} login_end=${login_end:-?} ${warn:+warn=[$warn]}"
 [[ -n "$after" && "$after" -gt "$MARGIN_MIN" ]]
